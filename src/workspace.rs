@@ -16,7 +16,7 @@ use gpui_kit::{
     App, AppContext as _, Bounds, Context, Entity, EntityId, ExternalPaths, FocusHandle, Focusable,
     FontWeight, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, WindowBounds,
+    Subscription, Task, Window, WindowBounds, WindowControlArea,
     assets::IconName,
     component::{
         ActiveTheme as _, Icon, IndexPath, Selectable as _, Sizable as _, TitleBar, WindowExt as _,
@@ -1486,13 +1486,54 @@ impl Workspace {
     // ---------------------------------------------------------------------
     // Rendering
 
-    fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = AppSettings::get(cx);
         let layout = settings.layout;
         let is_dark = cx.theme().is_dark();
+        let muted = cx.theme().muted_foreground;
         let show_menu_bar = !cfg!(target_os = "macos");
         let workspace = cx.weak_entity();
-        let doc = self.active_document().read(cx);
+        let (doc_name, doc_dirty) = {
+            let doc = self.active_document().read(cx);
+            (doc.name(), doc.is_dirty())
+        };
+
+        // Constrain the inner row explicitly because `gpui-component`'s
+        // `TitleBar` wraps its children in a container without `min_w_0()` or
+        // `overflow_hidden()`, so long filenames otherwise push right-side
+        // buttons and window controls off-screen.
+        let bar_left_pad = if cfg!(target_os = "macos") {
+            px(80.)
+        } else {
+            px(12.)
+        };
+        let controls_w = if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+            px(0.)
+        } else {
+            #[cfg(target_os = "linux")]
+            let has_controls = matches!(
+                window.window_decorations(),
+                gpui_kit::Decorations::Client { .. }
+            );
+            #[cfg(not(target_os = "linux"))]
+            let has_controls = true;
+            if has_controls {
+                let supported = window.window_controls();
+                let count = 1 + usize::from(supported.minimize) + usize::from(supported.maximize);
+                px(34.) * count as f32
+            } else {
+                px(0.)
+            }
+        };
+        let bar_width = (window.viewport_size().width - bar_left_pad - controls_w).max(px(0.));
+        // Size the menu bar tightly around the active locale's menu labels so
+        // `.occlude()` never steals drag or double-click maximize from the
+        // empty space to the right of the last menu item.
+        let menus_width = if show_menu_bar {
+            menu_bar_width(window, cx).min(bar_width)
+        } else {
+            px(0.)
+        };
 
         let layout_button = |id: &'static str, icon: IconName, tooltip: SharedString, value| {
             Button::new(id)
@@ -1509,100 +1550,134 @@ impl Workspace {
             })
             .child(
                 h_flex()
+                    .id("title-bar-row")
                     .h_full()
-                    .flex_1()
+                    .w(bar_width)
+                    .max_w(bar_width)
                     .min_w_0()
-                    .when(show_menu_bar, |this| this.child(self.app_menu_bar.clone())),
-            )
-            .child(
-                // The document name, centered on the window like native title bars.
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .justify_center()
-                    .gap_1p5()
-                    .text_sm()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .truncate()
-                            .child(doc.name()),
-                    )
-                    .when(doc.is_dirty(), |this| {
+                    .overflow_hidden()
+                    .when(show_menu_bar, |this| {
                         this.child(
-                            div()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("— Edited"),
+                            h_flex()
+                                .id("title-bar-menus")
+                                .debug_selector(|| "title-bar-menus".to_string())
+                                // Take clicks for menu items rather than the title
+                                // bar's drag area behind them on Windows.
+                                .occlude()
+                                .h_full()
+                                .w(menus_width)
+                                .min_w_0()
+                                .flex_shrink(1.0)
+                                .overflow_hidden()
+                                .child(self.app_menu_bar.clone())
+                                .map_test_bounds("menus"),
                         )
-                    }),
-            )
-            .child(
-                h_flex()
-                    .id("title-bar-buttons")
-                    // Take clicks for these buttons rather than the title
-                    // bar's drag area behind them, which on Windows would
-                    // treat them as clicks on the caption.
-                    .occlude()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .pr_2()
+                    })
                     .child(
-                        ButtonGroup::new("layout")
-                            .ghost()
-                            .small()
-                            .compact()
-                            .child(layout_button(
-                                "layout-editor",
-                                IconName::PenLine,
-                                tr!("menu.editor"),
-                                Layout::Editor,
-                            ))
-                            .child(layout_button(
-                                "layout-split",
-                                IconName::Columns2,
-                                tr!("menu.editor_and_preview"),
-                                Layout::Split,
-                            ))
-                            .child(layout_button(
-                                "layout-preview",
-                                IconName::Eye,
-                                tr!("menu.preview"),
-                                Layout::Preview,
-                            ))
-                            .child(layout_button(
-                                "layout-live",
-                                IconName::SquarePen,
-                                tr!("menu.live_preview"),
-                                Layout::Live,
-                            ))
-                            .on_click(cx.listener(|_, clicked: &Vec<usize>, window, cx| {
-                                let layout = match clicked.first() {
-                                    Some(0) => Layout::Editor,
-                                    Some(2) => Layout::Preview,
-                                    Some(3) => Layout::Live,
-                                    _ => Layout::Split,
-                                };
-                                window.dispatch_action(Box::new(SetLayout(layout)), cx);
-                            })),
+                        // Bounded middle region keeps the title clear of menus and
+                        // buttons while remaining draggable and double-click maximizable.
+                        h_flex()
+                            .id("title-bar-title")
+                            .debug_selector(|| "title-bar-title".to_string())
+                            .window_control_area(WindowControlArea::Drag)
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .overflow_hidden()
+                            .justify_center()
+                            .gap_1p5()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .flex_shrink(1.0)
+                                    .min_w_0()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(doc_name),
+                            )
+                            .when(doc_dirty, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
+                                        .text_color(muted)
+                                        .child(tr!("title.edited")),
+                                )
+                            })
+                            .map_test_bounds("title"),
                     )
                     .child(
-                        Button::new("appearance")
-                            .ghost()
-                            .small()
-                            .compact()
-                            .icon(Icon::new(if is_dark {
-                                IconName::Sun
-                            } else {
-                                IconName::Moon
-                            }))
-                            .tooltip(if is_dark {
-                                tr!("title.light")
-                            } else {
-                                tr!("title.dark")
-                            })
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(ToggleAppearance), cx)
-                            }),
+                        h_flex()
+                            .id("title-bar-buttons")
+                            .debug_selector(|| "title-bar-buttons".to_string())
+                            // Take clicks for these buttons rather than the title
+                            // bar's drag area behind them, which on Windows would
+                            // treat them as clicks on the caption.
+                            .occlude()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .pr_2()
+                            .map_test_bounds("buttons")
+                            .child(
+                                ButtonGroup::new("layout")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .child(layout_button(
+                                        "layout-editor",
+                                        IconName::PenLine,
+                                        tr!("menu.editor"),
+                                        Layout::Editor,
+                                    ))
+                                    .child(layout_button(
+                                        "layout-split",
+                                        IconName::Columns2,
+                                        tr!("menu.editor_and_preview"),
+                                        Layout::Split,
+                                    ))
+                                    .child(layout_button(
+                                        "layout-preview",
+                                        IconName::Eye,
+                                        tr!("menu.preview"),
+                                        Layout::Preview,
+                                    ))
+                                    .child(layout_button(
+                                        "layout-live",
+                                        IconName::SquarePen,
+                                        tr!("menu.live_preview"),
+                                        Layout::Live,
+                                    ))
+                                    .on_click(cx.listener(
+                                        |_, clicked: &Vec<usize>, window, cx| {
+                                            let layout = match clicked.first() {
+                                                Some(0) => Layout::Editor,
+                                                Some(2) => Layout::Preview,
+                                                Some(3) => Layout::Live,
+                                                _ => Layout::Split,
+                                            };
+                                            window.dispatch_action(Box::new(SetLayout(layout)), cx);
+                                        },
+                                    )),
+                            )
+                            .child(
+                                Button::new("appearance")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .icon(Icon::new(if is_dark {
+                                        IconName::Sun
+                                    } else {
+                                        IconName::Moon
+                                    }))
+                                    .tooltip(if is_dark {
+                                        tr!("title.light")
+                                    } else {
+                                        tr!("title.dark")
+                                    })
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(ToggleAppearance), cx)
+                                    }),
+                            ),
                     ),
             )
     }
@@ -2631,7 +2706,7 @@ impl Render for Workspace {
             }))
             .on_drop(cx.listener(Self::on_drop_paths))
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().drop_target))
-            .child(self.render_title_bar(cx))
+            .child(self.render_title_bar(window, cx))
             .child(div().flex_1().min_h_0().overflow_hidden().child(main))
             .when(!focus_mode, |this| this.child(self.render_status_bar(cx)))
     }
@@ -2678,9 +2753,142 @@ pub fn restored_bounds(cx: &App) -> Option<WindowBounds> {
     visible.then_some(bounds)
 }
 
+/// Measure the top-level menu bar labels for the active locale so the
+/// occluded menu container ends right after the last menu item.
+fn menu_bar_width(window: &Window, _cx: &App) -> Pixels {
+    let labels = [
+        tr!("menu.file"),
+        tr!("menu.edit"),
+        tr!("menu.format"),
+        tr!("menu.view"),
+        tr!("menu.help"),
+    ];
+    let text_style = window.text_style();
+    let font_size = gpui_kit::rems(0.875).to_pixels(window.rem_size());
+    let text_system = window.text_system();
+    let mut total = px(0.);
+    for (ix, label) in labels.iter().enumerate() {
+        let run = text_style.to_run(label.len());
+        let label_w = text_system
+            .shape_line(label.clone(), font_size, &[run], None)
+            .width;
+        // `Button::small().compact()` uses `px_1p5()` on each side and `min_w_6()`.
+        total += (label_w + px(12.)).max(px(24.));
+        if ix > 0 {
+            // `AppMenuBar` separates items with `gap_x_1()`.
+            total += px(4.);
+        }
+    }
+    total + px(4.)
+}
+
+trait TestBoundsExt: Sized {
+    fn map_test_bounds(self, _name: &'static str) -> Self;
+}
+
+#[cfg(test)]
+impl<T: gpui_kit::component::ElementExt> TestBoundsExt for T {
+    fn map_test_bounds(self, name: &'static str) -> Self {
+        self.on_prepaint(move |bounds, _, _| tests::record_title_bar_bounds(name, bounds))
+    }
+}
+
+#[cfg(not(test))]
+impl<T> TestBoundsExt for T {
+    #[inline(always)]
+    fn map_test_bounds(self, _name: &'static str) -> Self {
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static TITLE_BAR_TEST_BOUNDS: std::cell::RefCell<std::collections::HashMap<&'static str, Bounds<Pixels>>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+
+    pub(super) fn record_title_bar_bounds(name: &'static str, bounds: Bounds<Pixels>) {
+        TITLE_BAR_TEST_BOUNDS.with(|map| {
+            map.borrow_mut().insert(name, bounds);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn title_bar_regions_do_not_overlap_at_narrow_width(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{VisualTestContext, size};
+
+        let (workspace, cx) = {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::themes::init(crate::settings::Settings::default(), cx);
+            });
+            cx.add_window_view(|window, cx| {
+                let menu_bar = crate::menus::init(cx);
+                Workspace::new(Vec::new(), menu_bar, window, cx)
+            })
+        };
+        let cx: &mut VisualTestContext = cx;
+        cx.update(|window, cx| {
+            let doc = cx.new(|cx| {
+                DocumentView::new(
+                    "Body".to_string(),
+                    Some(PathBuf::from(
+                        "model_extract_yuan2023_differentiated_fare_subsidy.md",
+                    )),
+                    LineEnding::Lf,
+                    window,
+                    cx,
+                )
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.add_document(doc, true, window, cx);
+            });
+        });
+        for width in [560., 680., 780., 800., 1280.] {
+            cx.simulate_resize(size(px(width), px(480.)));
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            {
+                let (menus, title, buttons) = TITLE_BAR_TEST_BOUNDS.with(|map| {
+                    let map = map.borrow();
+                    (
+                        map.get("menus").copied(),
+                        map.get("title").copied(),
+                        map.get("buttons").copied(),
+                    )
+                });
+                let title = title.expect("title bounds");
+                let buttons = buttons.expect("buttons bounds");
+                let controls_w = if cfg!(target_os = "macos") { 0. } else { 102. };
+                assert!(
+                    title.right() <= buttons.left(),
+                    "title ({title:?}) overlaps buttons ({buttons:?}) at width {width}"
+                );
+                assert!(
+                    f32::from(buttons.right()) <= width - controls_w + 1.,
+                    "buttons ({buttons:?}) pushed past window width {width} (controls_w={controls_w})"
+                );
+                if let Some(menus) = menus {
+                    assert!(
+                        menus.right() <= title.left(),
+                        "menus ({menus:?}) overlaps title ({title:?}) at width {width}"
+                    );
+                    if width >= 800. {
+                        assert!(
+                            f32::from(menus.size.width) <= 260.,
+                            "menus ({menus:?}) should hug labels tightly, not leave a wide dead zone"
+                        );
+                    }
+                }
+            }
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
 
     #[test]
     fn groups_thousands() {

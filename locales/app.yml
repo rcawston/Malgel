@@ -1239,6 +1239,12 @@ title.dark:
   es: "Usar apariencia oscura"
   zh-CN: "使用深色外观"
   ja: "ダークモードにする"
+title.edited:
+  en: "— Edited"
+  fr: "— Modifié"
+  es: "— Editado"
+  zh-CN: "— 已编辑"
+  ja: "— 編集済み"
 title.light:
   en: "Use light appearance"
   fr: "Utiliser l’apparence claire"
