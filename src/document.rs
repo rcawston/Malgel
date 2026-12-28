@@ -108,6 +108,34 @@ pub fn display_name(path: Option<&PathBuf>) -> String {
         .unwrap_or_else(|| tr!("doc.untitled").to_string())
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\`, `\\?\UNC\`) so shell APIs
+/// accept canonicalized paths.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn strip_windows_verbatim(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix(r"\\?\")?;
+    if let Some(prefix) = rest.get(..4)
+        && prefix.eq_ignore_ascii_case(r"UNC\")
+    {
+        Some(format!(r"\\{}", &rest[4..]))
+    } else {
+        Some(rest.to_string())
+    }
+}
+
+/// Return a shell-friendly path for revealing in the OS file manager.
+///
+/// On Windows, `Path::canonicalize()` adds a `\\?\` verbatim prefix that
+/// `SHGetDesktopFolder()->ParseDisplayName` rejects silently.
+pub fn clean_reveal_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = path.to_str()
+        && let Some(stripped) = strip_windows_verbatim(raw)
+    {
+        return PathBuf::from(stripped);
+    }
+    path.to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,5 +172,18 @@ mod tests {
         assert!(is_markdown_path(Path::new("notes.MARKDOWN")));
         assert!(!is_markdown_path(Path::new("image.png")));
         assert_eq!(display_name(None), "Untitled");
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefix() {
+        assert_eq!(
+            strip_windows_verbatim(r"\\?\D:\a\b.md"),
+            Some(r"D:\a\b.md".to_string())
+        );
+        assert_eq!(
+            strip_windows_verbatim(r"\\?\UNC\srv\share\c.md"),
+            Some(r"\\srv\share\c.md".to_string())
+        );
+        assert_eq!(strip_windows_verbatim(r"D:\a\b.md"), None);
     }
 }

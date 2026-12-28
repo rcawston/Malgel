@@ -669,7 +669,7 @@ fn entry_menu(menu: PopupMenu, tree: &WeakEntity<FileTree>, entry: Option<&Entry
                 tr!("menu.show_in_folder")
             },
             IconName::FolderOpen,
-            Box::new(move |_, _, cx| cx.reveal_path(&reveal)),
+            Box::new(move |_, _, cx| cx.reveal_path(&crate::document::clean_reveal_path(&reveal))),
         ))
         .separator()
         .item(action(
