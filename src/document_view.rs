@@ -104,6 +104,8 @@ pub struct DocumentView {
     /// Parser configuration for the preview; built once so the preview can
     /// tell that it is unchanged between frames.
     markdown_extensions: gpui_kit::component::text::MarkdownExtensions,
+    /// Strong roots for the preview extension cycle; dropped with the document.
+    _extension_roots: preview_ext::ExtensionRoots,
     /// What the preview's nested views (alerts, HTML sections) need to know
     /// about the document.
     preview_env: Arc<crate::html_block::PreviewEnv>,
@@ -251,13 +253,12 @@ impl DocumentView {
 
         let preview_env = Arc::new(crate::html_block::PreviewEnv::default());
         let live_state = Arc::new(live::LiveState::default());
+        let (markdown_extensions, extension_roots) =
+            preview_ext::markdown_extensions(&preview, &preview_env, &live_state);
         let mut this = Self {
             editor,
-            markdown_extensions: preview_ext::markdown_extensions(
-                &preview,
-                &preview_env,
-                &live_state,
-            ),
+            markdown_extensions,
+            _extension_roots: extension_roots,
             preview_env,
             live_editor,
             live_editable: None,

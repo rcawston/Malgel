@@ -35,12 +35,24 @@ use crate::{
     math::{self, MathStyle},
 };
 
+/// Keeps the shared `OnceLock<MarkdownExtensions>` roots alive for the
+/// lifetime of a document view while plugins hold only `Weak` references to
+/// them, breaking self-referential `Arc` cycles.
+pub struct ExtensionRoots(#[allow(dead_code)] Vec<Arc<OnceLock<MarkdownExtensions>>>);
+
+#[cfg(test)]
+impl ExtensionRoots {
+    fn downgrade_all(&self) -> Vec<std::sync::Weak<OnceLock<MarkdownExtensions>>> {
+        self.0.iter().map(Arc::downgrade).collect()
+    }
+}
+
 /// The parser configuration and plugins the preview renders with.
 pub fn markdown_extensions(
     preview: &gpui_kit::Entity<TextViewState>,
     env: &Arc<PreviewEnv>,
     live: &Arc<crate::live::LiveState>,
-) -> MarkdownExtensions {
+) -> (MarkdownExtensions, ExtensionRoots) {
     let cache = MathCache::new(preview);
     let diagrams = DiagramCache::new(preview);
     // The full set, for the content of `<details>` and aligned sections.
@@ -53,7 +65,7 @@ pub fn markdown_extensions(
             .block_parser(crate::html_inline::observe_block)
             .plugin(HtmlBlockPlugin::new(
                 env.clone(),
-                full.clone(),
+                Arc::downgrade(&full),
                 preview.downgrade(),
             ))
             .plugin(crate::html_inline::HtmlInlinePlugin)
@@ -81,7 +93,7 @@ pub fn markdown_extensions(
     let live = crate::live::LiveBlockPlugin::new(
         live.clone(),
         preview.downgrade(),
-        nested.clone(),
+        Arc::downgrade(&nested),
         env.clone(),
     );
     let extensions = with_math(
@@ -107,7 +119,8 @@ pub fn markdown_extensions(
             env: env.clone(),
         }),
     );
-    extensions
+    let roots = ExtensionRoots(vec![full, nested]);
+    (extensions, roots)
 }
 
 // -------------------------------------------------------------------------
@@ -840,5 +853,48 @@ mod tests {
         assert_eq!(hex_over(black, white), "#000000");
         assert_eq!(hex_over(black.opacity(0.5), white), "#808080");
         assert_eq!(hex_over(gpui_kit::rgb(0x0969da).into(), black), "#0969da");
+    }
+
+    #[test]
+    fn extension_roots_release_weak_plugin_references() {
+        struct WeakPlugin(#[allow(dead_code)] std::sync::Weak<OnceLock<MarkdownExtensions>>);
+
+        impl MarkdownPlugin for WeakPlugin {
+            fn is_block(&self) -> bool {
+                true
+            }
+
+            fn name(&self) -> &str {
+                "weak-test"
+            }
+
+            fn parse(&self, _: &Node, _: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+                None
+            }
+
+            fn render(&self, _: &MarkdownNode, _: &mut Window, _: &mut App) -> impl IntoElement {
+                div().into_any_element()
+            }
+        }
+
+        let full = Arc::new(OnceLock::new());
+        let nested = Arc::new(OnceLock::new());
+
+        let extensions = MarkdownExtensions::default()
+            .plugin(WeakPlugin(Arc::downgrade(&full)))
+            .plugin(WeakPlugin(Arc::downgrade(&nested)));
+        assert!(full.set(extensions.clone()).is_ok());
+        assert!(nested.set(extensions.clone()).is_ok());
+
+        let roots = ExtensionRoots(vec![full, nested]);
+        let weak_roots = roots.downgrade_all();
+        assert_eq!(weak_roots.len(), 2);
+        assert!(weak_roots.iter().all(|weak| weak.strong_count() == 1));
+        assert!(weak_roots.iter().all(|weak| weak.upgrade().is_some()));
+
+        drop(extensions);
+        drop(roots);
+
+        assert!(weak_roots.iter().all(|weak| weak.upgrade().is_none()));
     }
 }

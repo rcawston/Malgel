@@ -14,7 +14,7 @@ use std::{
     collections::HashSet,
     ops::Range,
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use gpui_kit::{
@@ -606,7 +606,7 @@ pub struct HtmlBlockPlugin {
     env: Arc<PreviewEnv>,
     /// Extensions for the sections' content: the preview's own, this plugin
     /// included, set once they are all built.
-    extensions: Arc<OnceLock<MarkdownExtensions>>,
+    extensions: Weak<OnceLock<MarkdownExtensions>>,
     /// `<details>` sections opened or closed from how they started, by
     /// content.
     toggled: Arc<Mutex<HashSet<u64>>>,
@@ -616,7 +616,7 @@ pub struct HtmlBlockPlugin {
 impl HtmlBlockPlugin {
     pub fn new(
         env: Arc<PreviewEnv>,
-        extensions: Arc<OnceLock<MarkdownExtensions>>,
+        extensions: Weak<OnceLock<MarkdownExtensions>>,
         preview: WeakEntity<TextViewState>,
     ) -> Self {
         Self {
@@ -705,7 +705,11 @@ impl MarkdownPlugin for HtmlBlockPlugin {
         let Some(Part::Segments(segments, covered_rows)) = node.data::<Part>() else {
             return div().into_any_element();
         };
-        let extensions = self.extensions.get().cloned().unwrap_or_default();
+        let extensions = self
+            .extensions
+            .upgrade()
+            .and_then(|lock| lock.get().cloned())
+            .unwrap_or_default();
         let at = node.source_range().map_or(0, |range| range.start);
         v_flex()
             .w_full()

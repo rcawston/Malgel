@@ -7,7 +7,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{LazyLock, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use typst::{
@@ -28,6 +28,7 @@ enum FontSlot {
     System {
         path: PathBuf,
         index: u32,
+        data: Arc<OnceLock<Option<Bytes>>>,
         font: OnceLock<Option<Font>>,
     },
 }
@@ -36,10 +37,18 @@ impl FontSlot {
     fn get(&self) -> Option<Font> {
         match self {
             FontSlot::Bundled(font) => Some(font.clone()),
-            FontSlot::System { path, index, font } => font
+            FontSlot::System {
+                path,
+                index,
+                data,
+                font,
+            } => font
                 .get_or_init(|| {
-                    let data = std::fs::read(path).ok()?;
-                    Font::new(Bytes::new(data), *index)
+                    let bytes = data
+                        .get_or_init(|| std::fs::read(path).ok().map(Bytes::new))
+                        .as_ref()?
+                        .clone();
+                    Font::new(bytes, *index)
                 })
                 .clone(),
         }
@@ -90,11 +99,13 @@ pub static DOCUMENT_FONTS: LazyLock<FontSet> = LazyLock::new(|| {
         let Ok(data) = std::fs::read(&path) else {
             continue;
         };
+        let shared = Arc::new(OnceLock::new());
         for (index, info) in FontInfo::iter(&data).enumerate() {
             book.push(info);
             slots.push(FontSlot::System {
                 path: path.clone(),
                 index: index as u32,
+                data: Arc::clone(&shared),
                 font: OnceLock::new(),
             });
         }

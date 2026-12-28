@@ -11,7 +11,7 @@
 use std::{
     collections::HashMap,
     ops::Range,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 use gpui_kit::{
@@ -633,7 +633,7 @@ pub struct LiveBlockPlugin {
     state: Arc<LiveState>,
     preview: WeakEntity<TextViewState>,
     /// The extensions a nested view renders with.
-    nested: Arc<OnceLock<MarkdownExtensions>>,
+    nested: Weak<OnceLock<MarkdownExtensions>>,
     env: Arc<PreviewEnv>,
 }
 
@@ -641,7 +641,7 @@ impl LiveBlockPlugin {
     pub fn new(
         state: Arc<LiveState>,
         preview: WeakEntity<TextViewState>,
-        nested: Arc<OnceLock<MarkdownExtensions>>,
+        nested: Weak<OnceLock<MarkdownExtensions>>,
         env: Arc<PreviewEnv>,
     ) -> Self {
         Self {
@@ -841,13 +841,14 @@ impl MarkdownPlugin for LiveBlockPlugin {
                     .into_any_element()
             }
             Part::Nested { markdown, key } => {
-                let Some(extensions) = self.nested.get() else {
+                let Some(extensions) = self.nested.upgrade().and_then(|lock| lock.get().cloned())
+                else {
                     return div().into_any_element();
                 };
                 nested_view(
                     ("live-nested", *key),
                     markdown.clone(),
-                    extensions.clone(),
+                    extensions,
                     &self.env,
                 )
                 .into_any_element()
@@ -926,7 +927,12 @@ impl LiveBlockPlugin {
                 ))
                 .into_any_element();
         }
-        let extensions = Arc::new(self.nested.get().cloned().unwrap_or_default());
+        let extensions = Arc::new(
+            self.nested
+                .upgrade()
+                .and_then(|lock| lock.get().cloned())
+                .unwrap_or_default(),
+        );
         let Ok(blocks) = parse_markdown(markdown, extensions) else {
             return div().into_any_element();
         };
