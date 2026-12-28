@@ -2696,7 +2696,7 @@ mod tests {
         assert_eq!(suggested_file_name(&analysis, "md"), "Q3 PlansGoals.md");
         assert_eq!(
             suggested_file_name(&Analysis::default(), "html"),
-            "Untitled.html"
+            format!("{}.html", tr!("doc.untitled"))
         );
     }
 }

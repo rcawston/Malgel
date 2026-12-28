@@ -300,7 +300,10 @@ mod tests {
         });
         cx.read(|cx| {
             let menus = build(cx);
-            let view = menus.iter().find(|menu| menu.name == "View").unwrap();
+            let view = menus
+                .iter()
+                .find(|menu| menu.name == tr!("menu.view").as_ref())
+                .unwrap();
             let checked: Vec<_> = view
                 .items
                 .iter()
@@ -310,7 +313,14 @@ mod tests {
                     _ => String::new(),
                 })
                 .collect();
-            assert_eq!(checked, ["Preview", "Sync scrolling", "Line numbers"]);
+            assert_eq!(
+                checked,
+                [
+                    tr!("menu.preview").to_string(),
+                    tr!("menu.sync_scrolling").to_string(),
+                    tr!("menu.line_numbers").to_string(),
+                ]
+            );
         });
     }
 

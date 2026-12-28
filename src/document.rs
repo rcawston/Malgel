@@ -143,6 +143,6 @@ mod tests {
         assert!(is_markdown_path(Path::new("README.md")));
         assert!(is_markdown_path(Path::new("notes.MARKDOWN")));
         assert!(!is_markdown_path(Path::new("image.png")));
-        assert_eq!(display_name(None), "Untitled");
+        assert_eq!(display_name(None), tr!("doc.untitled").as_ref());
     }
 }
