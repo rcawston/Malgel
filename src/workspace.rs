@@ -1354,7 +1354,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match self.active_document().read(cx).path().cloned() {
-            Some(path) => cx.reveal_path(&path),
+            Some(path) => cx.reveal_path(&document::clean_reveal_path(&path)),
             None => window.push_notification(Notification::info(tr!("reveal.save_first")), cx),
         }
     }
